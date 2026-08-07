@@ -10,6 +10,12 @@ from pyopnsense_json import PyopnsenseJson
 class OpnSenseClientKeaCtrlAgent(PyopnsenseJson):
     def get(self):
         return self._get("kea/CtrlAgent/get")
+    def add_peer(self, peer):
+        return self.post_json("kea/CtrlAgent/addPeer", peer)
+    def del_peer(self, uuid):
+        return self.post_json(f"kea/CtrlAgent/delPeer/{uuid}", "")
+    def set(self, data):
+        return self.post_json("kea/CtrlAgent/set", data)
 
 class OpnSenseClientKeaDhcpv4(PyopnsenseJson):
 #TODO addPeer addReservation  delPeer($uuid)
@@ -32,6 +38,26 @@ class OpnSenseClientKeaDhcpv4(PyopnsenseJson):
         return self.post_json("kea/Dhcpv4/uploadReservations/",reservations)
     def del_reservation(self, uuid=""):
         return self.post_json("kea/Dhcpv4/delReservation/" + uuid,"")
+    def add_peer(self, peer):
+        return self.post_json("kea/Dhcpv4/addPeer", peer)
+    def del_peer(self, uuid):
+        return self.post_json(f"kea/Dhcpv4/delPeer/{uuid}", "")
+    def del_subnet(self, uuid):
+        return self.post_json(f"kea/Dhcpv4/delSubnet/{uuid}", "")
+    def download_reservations(self):
+        return self.post_json("kea/Dhcpv4/downloadReservations/", "")
+    def get_peer(self, uuid=None):
+        return self._get(f"kea/Dhcpv4/getPeer/{uuid}" if uuid else "kea/Dhcpv4/getPeer")
+    def get_reservation(self, uuid=None):
+        return self._get(f"kea/Dhcpv4/getReservation/{uuid}" if uuid else "kea/Dhcpv4/getReservation")
+    def search_peer(self, param=""):
+        return self._get(f"kea/Dhcpv4/searchPeer/{param}")
+    def set_peer(self, uuid, peer):
+        return self.post_json(f"kea/Dhcpv4/setPeer/{uuid}", peer)
+    def set_reservation(uuid, reservation):
+        return self.post_json(f"kea/Dhcpv4/setReservation/{uuid}", reservation)
+    def set_subnet(uuid, subnet):
+        return self.post_json(f"kea/Dhcpv4/setSubnet/{uuid}", subnet)
 
 
 class OpnSenseClientKeaLeases4(PyopnsenseJson):
@@ -43,6 +69,14 @@ class OpnSenseClientKeaService(PyopnsenseJson):
     # missing: reconfigure restart start stop
     def status(self):
         return self._get("kea/Service/status")
+    def reconfigure(self):
+        return self.post_json("kea/Service/reconfigure", "")
+    def restart(self):
+        return self.post_json("kea/Service/restart", "")
+    def start(self):
+        return self.post_json("kea/Service/start", "")
+    def stop(self):
+        return self.post_json("kea/Service/stop", "")
 
 
 
