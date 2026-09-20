@@ -146,6 +146,12 @@ def main(config_dict) -> int:
 
         sync_subnet_hosts(kea, subnet_name, sn_hosts)
 
+    kea_service = OpnSenseClientKeaService(
+        config_dict['api_key'], config_dict['api_secret'],
+        config_dict['opnsense_url'])
+
+    kea_service.restart()
+
     return 0
 
 if __name__ == '__main__':

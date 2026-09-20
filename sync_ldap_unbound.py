@@ -5,7 +5,7 @@ from operator import truediv
 
 from pprint import pprint
 from ldap_server_connection import LdapServerConnection
-from opnsense_client_unbound import OpnSenseClientUnboundSettings
+from opnsense_client_unbound import OpnSenseClientUnboundSettings, OpnSenseClientUnboundService
 
 
 #{'description': '',
@@ -120,6 +120,11 @@ def main(config_dict) -> int:
                     found_duplicate = True
                 if not found_duplicate:
                     i = i + 1
+
+    unbound_service = OpnSenseClientUnboundService(
+        config_dict['api_key'], config_dict['api_secret'],
+        config_dict['opnsense_url'])
+    unbound_service.restart()
 
     return 0
 
