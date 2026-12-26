@@ -157,6 +157,5 @@ def main(config_dict) -> int:
 if __name__ == '__main__':
     with open('config.json', 'r') as config_file:
         config_data = json.load(config_file)
-        pprint(config_data)
         sys.exit(main(config_data))  # next section explains the use of sys.exit
 

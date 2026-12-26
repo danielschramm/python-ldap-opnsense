@@ -16,3 +16,7 @@ class PyopnsenseJson(client.OPNClient):
             auth=(self.api_key, self.api_secret),
             timeout=self.timeout,
         )
+        try:
+            return response.json()
+        except ValueError:
+            return {'result': 'failed', 'status_code': response.status_code}
