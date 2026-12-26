@@ -1,10 +1,9 @@
 #!/bin/env python3
-import argparse
-import json
 import sys
 
 from ldap_server_connection import LdapServerConnection
 from opnsense_client_unbound import OpnSenseClientUnboundSettings, OpnSenseClientUnboundService
+from sync_common import apply_change, run_script, too_many_deletes
 
 
 #{'description': '',
@@ -89,18 +88,6 @@ def describe(override):
     return override['hostname'] + '.' + override['domain'] + ' -> ' + override['server']
 
 
-def apply_change(action, override, expected_result, api_call):
-    """Run one API call. A failure is reported, but does not stop the remaining changes."""
-    print(action + ": " + describe(override))
-    try:
-        response = api_call()
-    except Exception as e:
-        print("  FAILED: " + repr(e))
-        return
-    if not isinstance(response, dict) or response.get('result') != expected_result:
-        print("  FAILED: " + str(response))
-
-
 def main(config_dict, dry_run=False, force=False) -> int:
     """Make the unbound host overrides match the LDAP host entries"""
 
@@ -122,21 +109,16 @@ def main(config_dict, dry_run=False, force=False) -> int:
         for lo in to_add:
             print("would add: " + describe(lo['host']))
 
-    # A wrong ldap_start or a failed LDAP search looks like "everything is stale".
-    delete_limit = max(5, len(opnsense_overrides) // 10)
-    if len(to_delete) > delete_limit and not force:
-        print("ABORT: " + str(len(to_delete)) + " of " + str(len(opnsense_overrides)) +
-              " overrides would be deleted (limit " + str(delete_limit) + "). Nothing was changed.")
-        print("Check ldap_start / ldap_search in config.json, or use --force if this is intended.")
+    if not force and too_many_deletes("overrides", len(to_delete), len(opnsense_overrides)):
         return 1
 
     if dry_run:
         return 0
 
     for oo in to_delete:
-        apply_change("delete", oo, 'deleted', lambda: ops.delHostOverride(oo['uuid']))
+        apply_change("delete", describe(oo), 'deleted', lambda: ops.delHostOverride(oo['uuid']))
     for lo in to_add:
-        apply_change("add", lo['host'], 'saved', lambda: ops.addHostOverride(lo))
+        apply_change("add", describe(lo['host']), 'saved', lambda: ops.addHostOverride(lo))
 
     # read back what is really configured now
     still_stale, still_missing = plan_changes(ldap_overrides, ops.searchHostOverride()['rows'])
@@ -154,10 +136,4 @@ def main(config_dict, dry_run=False, force=False) -> int:
 
 
 if __name__ == '__main__':
-    parser = argparse.ArgumentParser(description="Sync LDAP hosts to unbound host overrides")
-    parser.add_argument('--dry-run', action='store_true', help="only show what would be changed")
-    parser.add_argument('--force', action='store_true', help="allow deleting many overrides at once")
-    args = parser.parse_args()
-    with open('config.json', 'r') as config_file:
-        config_data = json.load(config_file)
-    sys.exit(main(config_data, args.dry_run, args.force))
+    sys.exit(run_script(main, "Sync LDAP hosts to unbound host overrides"))

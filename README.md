@@ -3,11 +3,13 @@ Script to push host data (DHCP, DNS) from Ldap to OpnSense via API.
 
 Currently you can use the following 2 scripts to sync data:
 
-**sync_ldap_kea.py** - synchronize host entries from LDAP to kea subnets in opensense - other DHCP settings from LDAP are currently ignored and need to be set in the Kea config.
+**sync_ldap_kea.py** - synchronize host entries from LDAP to kea subnets in opensense - other DHCP settings from LDAP are currently ignored and need to be set in the Kea config. Reservations which are not in LDAP are deleted from the synchronized subnets.
 
 **sync_ldap_unbound.py** - synchronize host entries from LDAP for hostname overrides in unbound. Overrides which are not in LDAP are deleted.
+
+Options of both scripts:
 * `--dry-run` only shows what would be changed.
-* `--force` is needed to delete more than 10% of the overrides (at least 5) in one run. Without it the script stops, because this usually means that `ldap_start` does not cover all hosts.
+* `--force` is needed to delete more than 10% of the entries (at least 5) in one run; for Kea this is checked per subnet. Without it the script stops, because this usually means that the LDAP settings in `config.json` do not cover all hosts.
 
 
 

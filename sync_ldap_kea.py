@@ -1,15 +1,11 @@
 #!/bin/env python3
 import ipaddress
-import json
 import sys
-from operator import truediv
 
-from pprint import pprint
 from ldap_server_connection import LdapServerConnection
 from opnsense_client_kea import OpnSenseClientKeaDhcpv4
 from opnsense_client_kea import OpnSenseClientKeaService
-from opnsense_client_kea import OpnSenseClientKeaCtrlAgent
-from opnsense_client_kea import OpnSenseClientKeaLeases4
+from sync_common import apply_change, run_script, too_many_deletes
 
 def get_subnet_uuid(kea, subnet_name):
     subnet_list = kea.search_subnet()
@@ -17,10 +13,10 @@ def get_subnet_uuid(kea, subnet_name):
         if subnet_name == sn['subnet']:
             return sn['uuid']
 
-def get_reservations_in_subnet(kea, subnet_name):
+def get_reservations_in_subnet(kea, subnet_uuid):
     reservations=[]
     for host in kea.search_reservation()['rows']:
-        if host['subnet'] == subnet_name:
+        if host['subnet'] == subnet_uuid:
             reservations.append(host)
     return reservations
 
@@ -76,45 +72,32 @@ def to_host_reservation(ldap_result, subnet_uuid):
 
 def is_reservation_in_list(reservation, list):
     for r in list:
-        if(r['hw_address'] == reservation['hw_address']
+        if(r['hw_address'].lower() == reservation['hw_address'].lower()
             and r['hostname'] == reservation['hostname']
             and r['ip_address'] == reservation['ip_address']):
                 return True
 
     return False
 
-def sync_subnet_hosts(kea, subnet_name, subnet_hosts):
-    subnet_uuid = get_subnet_uuid(kea,subnet_name)
-    kea_reservations = get_reservations_in_subnet(kea, subnet_name)
+def describe(reservation):
+    return reservation['hostname'] + " mac: " + reservation['hw_address'] + " ip: " + reservation['ip_address']
 
-    # convert all ldap hosts to reservations
-    ldap_reservations=[]
-    for ldap_host in subnet_hosts:
-        reservation = to_host_reservation(ldap_host['attributes'],subnet_uuid)
-        ldap_reservations.append(reservation)
+def plan_changes(ldap_reservations, kea_reservations):
+    """Return (reservations to delete, reservations to add)"""
+    to_delete = [kr for kr in kea_reservations if not is_reservation_in_list(kr, ldap_reservations)]
+    to_add = [lr for lr in ldap_reservations if not is_reservation_in_list(lr, kea_reservations)]
+    return to_delete, to_add
 
-    # delete not matching entries use key IP:
-    for kr in kea_reservations:
-        if not is_reservation_in_list(kr,ldap_reservations):
-            print("not in ldap_reservations")
-            kea.del_reservation(kr['uuid'])
-        else:
-            print("check for deletion OK: ", kr['hostname'])
-
-    kea_reservations = get_reservations_in_subnet(kea, subnet_name)
-    # add missing entries
-    for lr in ldap_reservations:
-        if not is_reservation_in_list(lr, kea_reservations):
-            print("add new reservation: " + lr['hostname'] + " mac: " +  lr['hw_address'] + " ip: " +  lr['ip_address'])
-            new_reservation = {'reservation': lr }
-            kea.add_reservation(new_reservation)
-        else:
-            print("check for adding OK: ", lr['hostname'])
-
-
-
-
-#        kea.add_reservation(reservation)
+def get_ldap_reservations(ls, host_dns, subnet_uuid):
+    reservations = []
+    for host_dn in host_dns:
+        for ldap_host in ls.get_dhcp_hosts_subnet(host_dn):
+            reservation = to_host_reservation(ldap_host['attributes'], subnet_uuid)
+            if reservation['hw_address'] == '':
+                print("skipped, no reservation possible without mac: " + describe(reservation))
+            else:
+                reservations.append(reservation)
+    return reservations
 
 #ldap_host entry:
 #{'attributes': {'aRecord': ['172.20.10.241'], 'dhcpHWAddress': b'ethernet 30:46:9a:04:fe:c6', 'dhcpStatements': ['fixed-address 172.20.10.241'], 'cn': ['010_241_switch_CSS326-24G-2S'], 'associatedDomain': ['switch_CSS326-24G-2S.ptest.local'], 'dhcpHostDN': []},
@@ -123,39 +106,73 @@ def sync_subnet_hosts(kea, subnet_name, subnet_hosts):
 # 'raw_dn': b'cn=010_241_switch_CSS326-24G-2S,cn=TestNet,dc=pinguin,dc=lan',
 # 'type': 'searchResEntry'}
 
-def main(config_dict) -> int:
-    """Echo the input arguments to standard output"""
+def main(config_dict, dry_run=False, force=False) -> int:
+    """Make the kea reservations match the LDAP host entries of each subnet"""
 
     print("Open LDAP Connection:")
-    #pprint(get_arp_list_ldap())
     ls = LdapServerConnection(config_dict)
-    ldap_list = ls.get_dhcp_dn_list()
-
     kea = OpnSenseClientKeaDhcpv4(
         config_dict['api_key'], config_dict['api_secret'],
         config_dict['opnsense_url'])
 
+    # plan all subnets first, so nothing is changed if one of them looks wrong
+    ldap_subnets = {}
+    deletes = []
+    adds = []
+    return_value = 0
+    abort = False
+    for config_dn in ls.get_dhcp_dn_list():
+        subnet = ls.get_dhcp_config(config_dn)
+        subnet_name = str(subnet['cn'][0]) + "/" + str(subnet['dhcpNetMask'])
+        print("Subnet " + subnet_name)
+        subnet_uuid = get_subnet_uuid(kea, subnet_name)
+        if subnet_uuid is None:
+            print("ERROR subnet does not exist in kea, skipped: " + subnet_name)
+            return_value = 1
+            continue
+        ldap_reservations = get_ldap_reservations(ls, subnet['dhcpHostDN'], subnet_uuid)
+        kea_reservations = get_reservations_in_subnet(kea, subnet_uuid)
+        to_delete, to_add = plan_changes(ldap_reservations, kea_reservations)
+        ldap_subnets[subnet_uuid] = ldap_reservations
+        deletes.extend(to_delete)
+        adds.extend(to_add)
+        if not force and too_many_deletes("reservations in " + subnet_name,
+                                          len(to_delete), len(kea_reservations)):
+            abort = True
 
-    for e in ldap_list:
-        subnet=ls.get_dhcp_config(e)
-        subnet_name=str(subnet['cn'][0]) + "/" + str(subnet['dhcpNetMask'])
-        pprint(subnet_name)
-        pprint(subnet['dhcpHostDN'][0])
-        sn_hosts=ls.get_dhcp_hosts_subnet(subnet['dhcpHostDN'][0]) # TODO extend to all entries in array
-        #pprint(sn_hosts)
+    if dry_run:
+        for kr in deletes:
+            print("would delete: " + describe(kr))
+        for lr in adds:
+            print("would add: " + describe(lr))
+    if abort:
+        return 1
+    if dry_run:
+        return return_value
 
-        sync_subnet_hosts(kea, subnet_name, sn_hosts)
+    # delete first: a changed host reuses the ip or mac of its old reservation
+    for kr in deletes:
+        apply_change("delete", describe(kr), 'deleted', lambda: kea.del_reservation(kr['uuid']))
+    for lr in adds:
+        apply_change("add", describe(lr), 'saved', lambda: kea.add_reservation({'reservation': lr}))
+
+    # read back what is really configured now
+    for subnet_uuid, ldap_reservations in ldap_subnets.items():
+        still_stale, still_missing = plan_changes(
+            ldap_reservations, get_reservations_in_subnet(kea, subnet_uuid))
+        for kr in still_stale:
+            print("ERROR still present: " + describe(kr) + " " + kr['uuid'])
+        for lr in still_missing:
+            print("ERROR still missing: " + describe(lr))
+        if still_stale or still_missing:
+            return_value = 1
 
     kea_service = OpnSenseClientKeaService(
         config_dict['api_key'], config_dict['api_secret'],
         config_dict['opnsense_url'])
-
     kea_service.restart()
 
-    return 0
+    return return_value
 
 if __name__ == '__main__':
-    with open('config.json', 'r') as config_file:
-        config_data = json.load(config_file)
-        sys.exit(main(config_data))  # next section explains the use of sys.exit
-
+    sys.exit(run_script(main, "Sync LDAP hosts to kea reservations"))
