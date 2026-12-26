@@ -25,9 +25,23 @@ Field mapping and API details are in [Implementation.md](Implementation.md), usa
 * **S6** `--dry-run` shows the planned changes and writes nothing.
 * **S7** Check the API reply of every add and delete. A failure is printed and does not stop the other changes.
 * **S8** Read the entries back after the changes and print what is still stale or missing.
-* **S9** Restart the service after S8, so that a slow restart cannot skip the check.
-* **S10** Exit code 0 only if OPNsense matches LDAP (or the dry run found no problem), otherwise 1.
+* **S9** Reload the service after S8, so that a slow reload cannot skip the check. Reload only if entries really
+  changed or `--reload` is given, and treat a failed reload as an error.
+* **S10** Exit code 0 only if OPNsense matches LDAP (or the dry run found no problem), 2 if stopped by S5, otherwise 1.
 * **S11** Never print credentials or the content of `config.json`.
+* **S12** A failed LDAP login or an incomplete search is an error and never means "no hosts".
+
+## Automatic run (`sync_on_change.py`)
+
+* **A1** An LDAP change reaches OPNsense within about one minute, without changes to the LDAP server.
+* **A2** Run the syncs only if a host or subnet was added, changed or deleted, or the search settings changed.
+* **A3** Run once a day without a change to correct manual changes in OPNsense.
+* **A4** Never use `--force`.
+* **A5** A failure of one sync does not stop the other one.
+* **A6** After a failure retry with increasing delay up to one hour, or immediately after the next LDAP change.
+  Report failure until it is solved.
+* **A7** If a sync did not finish, the next one reloads the service even if there is nothing left to change.
+* **A8** Print nothing if there is nothing to do.
 
 ## Unbound (`sync_ldap_unbound.py`)
 

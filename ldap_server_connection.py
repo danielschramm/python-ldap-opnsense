@@ -1,3 +1,4 @@
+import hashlib
 import ipaddress
 from pprint import pprint
 
@@ -13,18 +14,41 @@ def mac_to_string(mac):
 class LdapServerConnection:
     def __init__(self, config_data):
         self.conf=config_data
-        server = Server(self.conf['ldap_url'])
+        server = Server(self.conf['ldap_url'], connect_timeout=10)
         #self.ldapServer = ldap.initialize(self.conf['ldap_url'])
         #self.searchResult = self.ldapServer.search_s(self.conf['ldap_start'], ldap.SCOPE_SUBTREE,self.conf['ldap_search']
         #                                        , ['dhcpHost', 'mail'])
 
         self.conn = Connection(server, self.conf['ldap_user'], self.conf['ldap_passwd'])
         #conn = Connection(server)
-        self.conn.bind()
+        if not self.conn.bind():
+            raise RuntimeError("LDAP login failed: " + str(self.conn.result.get('description')))
         #status, result, response, _ = conn.search(self.conf['ldap_start'], self.conf['ldap_search'])
-        self.conn.search(self.conf['ldap_start'], self.conf['ldap_search'],search_scope=SUBTREE, attributes=['cn','dhcpHWAddress','dhcpStatements','associatedDomain','aRecord'])
-        #pprint (conn.response)
-        self.searchResult=self.conn.response
+        self.searchResult = self._search(self.conf['ldap_start'], self.conf['ldap_search'],
+                                         ['cn','dhcpHWAddress','dhcpStatements','associatedDomain','aRecord'])
+
+    def _search(self, base, search_filter, attributes):
+        """A failed or incomplete search must not look like deleted hosts"""
+        self.conn.search(base, search_filter, search_scope=SUBTREE, attributes=attributes)
+        if self.conn.result['description'] != 'success':
+            raise RuntimeError("LDAP search in " + base + " failed: " + self.conn.result['description'])
+        return [e for e in self.conn.response if e['type'] == 'searchResEntry']
+
+    def get_fingerprint(self):
+        """Changes if a host or a subnet is added, changed or deleted, or if the search settings change"""
+        searches = [(self.conf['ldap_start'], self.conf['ldap_search'])]
+        for config_dn in self.get_dhcp_dn_list():
+            searches.append((config_dn, '(objectClass=*)'))
+        found = []
+        for base, search_filter in searches:
+            entries = self._search(base, search_filter, ['entryCSN'])
+            if not entries:
+                raise RuntimeError("no LDAP entries found in " + base)
+            for entry in entries:
+                if not entry['attributes'].get('entryCSN'):
+                    raise RuntimeError("entryCSN is not readable for " + entry['dn'])
+                found.append(entry['dn'] + ' ' + str(entry['attributes']['entryCSN']))
+        return hashlib.sha256('\n'.join([str(searches)] + sorted(found)).encode('utf-8')).hexdigest()
 
     #def refresh_data(self):
         #self.searchResult = self.ldapServer.search_s(self.conf['ldap_start'], ldap.SCOPE_SUBTREE,self.conf['ldap_search']
@@ -73,7 +97,6 @@ class LdapServerConnection:
         print("Host entires found: " + str(len(self.searchResult)))
         hosts_list = []
         for entry in self.searchResult:
-            pprint(entry)
             host = {}
             try:
                 host['aRecord'] = ipaddress.ip_address(
@@ -110,13 +133,11 @@ class LdapServerConnection:
         return self.conf['ldap_dhcp_config_dn_list']
 
     def get_dhcp_config(self, config_dn):
-        self.conn.search(config_dn, "(objectClass=dhcpOptions)", search_scope=SUBTREE,
-                         attributes=['cn', 'dhcpNetMask', 'dhcpStatements', 'dhcpOption', 'dhcpRange', 'dhcpHostDN'])
-        return self.conn.response[0]['attributes']
+        return self._search(config_dn, "(objectClass=dhcpOptions)",
+                            ['cn', 'dhcpNetMask', 'dhcpStatements', 'dhcpOption', 'dhcpRange', 'dhcpHostDN'])[0]['attributes']
 
     def get_dhcp_hosts_subnet(self, subnet_dn):
-        self.conn.search(subnet_dn, "(objectClass=dhcpHost)", search_scope=SUBTREE,
-                         attributes=['cn', 'associatedDomain', 'aRecord', 'dhcpHWAddress', 'dhcpStatements', 'dhcpHostDN'])
-        return self.conn.response
+        return self._search(subnet_dn, "(objectClass=dhcpHost)",
+                            ['cn', 'associatedDomain', 'aRecord', 'dhcpHWAddress', 'dhcpStatements', 'dhcpHostDN'])
 
 

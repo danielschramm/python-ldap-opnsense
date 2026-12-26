@@ -2,6 +2,7 @@
   "api_key": "1234567890",
   "api_secret": "abcdefghijklmnopq",
   "opnsense_url": "https://10.1.1.253:443/api",
+  "opnsense_verify_cert": false,
   "ldap_url": "ldap://10.1.1.251:389",
   "ldap_start": "cn=DHCPConfig,dc=mynet,dc=lan",
   "ldap_search": "(objectClass=dhcpHost)",

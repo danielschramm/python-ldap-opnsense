@@ -1,0 +1,20 @@
+[Unit]
+Description=Sync LDAP hosts to OPNsense (Unbound and Kea) if they changed
+Wants=network-online.target
+After=network-online.target slapd.service
+
+[Service]
+Type=oneshot
+User=ldap-opnsense
+Group=ldap-opnsense
+WorkingDirectory=/opt/python-ldap-opnsense
+ExecStart=/opt/python-ldap-opnsense/venv/bin/python sync_on_change.py
+StateDirectory=ldap-opnsense-sync
+StateDirectoryMode=0700
+Environment=PYTHONUNBUFFERED=1
+Environment=PYTHONDONTWRITEBYTECODE=1
+TimeoutStartSec=10min
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes

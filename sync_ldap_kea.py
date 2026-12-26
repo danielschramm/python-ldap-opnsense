@@ -5,7 +5,7 @@ import sys
 from ldap_server_connection import LdapServerConnection
 from opnsense_client_kea import OpnSenseClientKeaDhcpv4
 from opnsense_client_kea import OpnSenseClientKeaService
-from sync_common import apply_change, run_script, too_many_deletes
+from sync_common import ABORTED, apply_change, connect, reload_service, run_script, too_many_deletes
 
 # LDAP marker for hosts with a static ip: they get a DNS entry (unbound), but no DHCP reservation
 STATIC_IP_MAC = 'ff:ff:ff:ff:ff:ff'
@@ -130,19 +130,19 @@ def print_ldap_duplicates(validations, reservation, ldap_reservations):
 # 'raw_dn': b'cn=010_241_switch_CSS326-24G-2S,cn=TestNet,dc=pinguin,dc=lan',
 # 'type': 'searchResEntry'}
 
-def main(config_dict, dry_run=False, force=False) -> int:
+def main(config_dict, dry_run=False, force=False, reload=False) -> int:
     """Make the kea reservations match the LDAP host entries of each subnet"""
 
     print("Open LDAP Connection:")
     ls = LdapServerConnection(config_dict)
-    kea = OpnSenseClientKeaDhcpv4(
-        config_dict['api_key'], config_dict['api_secret'],
-        config_dict['opnsense_url'])
+    kea = connect(OpnSenseClientKeaDhcpv4, config_dict)
 
     # plan all subnets first, so nothing is changed if one of them looks wrong
     ldap_subnets = {}
     deletes = []
     adds = []
+    old_uuids = set()
+    new_uuids = set()
     return_value = 0
     abort = False
     for config_dn in ls.get_dhcp_dn_list():
@@ -160,6 +160,7 @@ def main(config_dict, dry_run=False, force=False) -> int:
         ldap_subnets[subnet_uuid] = ldap_reservations
         deletes.extend(to_delete)
         adds.extend(to_add)
+        old_uuids.update(kr['uuid'] for kr in kea_reservations)
         if not force and too_many_deletes("reservations in " + subnet_name,
                                           len(to_delete), len(kea_reservations)):
             abort = True
@@ -170,7 +171,7 @@ def main(config_dict, dry_run=False, force=False) -> int:
         for lr in adds:
             print("would add: " + describe(lr))
     if abort:
-        return 1
+        return ABORTED
     if dry_run:
         return return_value
 
@@ -183,8 +184,9 @@ def main(config_dict, dry_run=False, force=False) -> int:
 
     # read back what is really configured now
     for subnet_uuid, ldap_reservations in ldap_subnets.items():
-        still_stale, still_missing = plan_changes(
-            ldap_reservations, get_reservations_in_subnet(kea, subnet_uuid))
+        kea_reservations = get_reservations_in_subnet(kea, subnet_uuid)
+        new_uuids.update(kr['uuid'] for kr in kea_reservations)
+        still_stale, still_missing = plan_changes(ldap_reservations, kea_reservations)
         for kr in still_stale:
             print("ERROR still present: " + describe(kr) + " " + kr['uuid'])
         for lr in still_missing:
@@ -192,10 +194,8 @@ def main(config_dict, dry_run=False, force=False) -> int:
         if still_stale or still_missing:
             return_value = 1
 
-    kea_service = OpnSenseClientKeaService(
-        config_dict['api_key'], config_dict['api_secret'],
-        config_dict['opnsense_url'])
-    kea_service.restart()
+    if reload or old_uuids != new_uuids:
+        reload_service("kea", connect(OpnSenseClientKeaService, config_dict, timeout=120))
 
     return return_value
 

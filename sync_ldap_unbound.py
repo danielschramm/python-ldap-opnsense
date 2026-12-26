@@ -3,7 +3,7 @@ import sys
 
 from ldap_server_connection import LdapServerConnection
 from opnsense_client_unbound import OpnSenseClientUnboundSettings, OpnSenseClientUnboundService
-from sync_common import apply_change, run_script, too_many_deletes
+from sync_common import ABORTED, apply_change, connect, reload_service, run_script, too_many_deletes
 
 
 #{'description': '',
@@ -88,7 +88,7 @@ def describe(override):
     return override['hostname'] + '.' + override['domain'] + ' -> ' + override['server']
 
 
-def main(config_dict, dry_run=False, force=False) -> int:
+def main(config_dict, dry_run=False, force=False, reload=False) -> int:
     """Make the unbound host overrides match the LDAP host entries"""
 
     print("Open LDAP Connection:")
@@ -98,8 +98,7 @@ def main(config_dict, dry_run=False, force=False) -> int:
         ldap_overrides.extend(to_host_overrides(e))
 
     print("Open OpnSense Connection:")
-    ops = OpnSenseClientUnboundSettings(config_dict['api_key'], config_dict['api_secret'],
-                                        config_dict['opnsense_url'])
+    ops = connect(OpnSenseClientUnboundSettings, config_dict)
     opnsense_overrides = ops.searchHostOverride()['rows']
     to_delete, to_add = plan_changes(ldap_overrides, opnsense_overrides)
 
@@ -110,7 +109,7 @@ def main(config_dict, dry_run=False, force=False) -> int:
             print("would add: " + describe(lo['host']))
 
     if not force and too_many_deletes("overrides", len(to_delete), len(opnsense_overrides)):
-        return 1
+        return ABORTED
 
     if dry_run:
         return 0
@@ -121,16 +120,15 @@ def main(config_dict, dry_run=False, force=False) -> int:
         apply_change("add", describe(lo['host']), 'saved', lambda: ops.addHostOverride(lo))
 
     # read back what is really configured now
-    still_stale, still_missing = plan_changes(ldap_overrides, ops.searchHostOverride()['rows'])
+    new_overrides = ops.searchHostOverride()['rows']
+    still_stale, still_missing = plan_changes(ldap_overrides, new_overrides)
     for oo in still_stale:
         print("ERROR still present: " + describe(oo) + " " + oo['uuid'])
     for lo in still_missing:
         print("ERROR still missing: " + describe(lo['host']))
 
-    unbound_service = OpnSenseClientUnboundService(
-        config_dict['api_key'], config_dict['api_secret'],
-        config_dict['opnsense_url'])
-    unbound_service.restart()
+    if reload or {oo['uuid'] for oo in opnsense_overrides} != {oo['uuid'] for oo in new_overrides}:
+        reload_service("unbound", connect(OpnSenseClientUnboundService, config_dict, timeout=120))
 
     return 1 if still_stale or still_missing else 0
 

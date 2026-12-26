@@ -21,7 +21,9 @@ Update them in the same commit as the code:
 | :--- | :--- |
 | `sync_ldap_unbound.py` | sync DNS host overrides |
 | `sync_ldap_kea.py` | sync DHCP reservations |
-| `sync_common.py` | shared: command line, API reply check, delete limit |
+| `sync_common.py` | shared: command line, API client creation, API reply check, service reload, delete limit |
+| `sync_on_change.py` | started every minute: runs both syncs if LDAP changed |
+| `deploy/` | systemd service and timer, installation is described in `README.md` |
 | `ldap_server_connection.py` | LDAP search and conversion |
 | `opnsense_client_unbound.py`, `opnsense_client_kea.py` | API endpoints |
 | `pyopnsense_json.py` | adds JSON POST to the outdated pyopnsense library |
@@ -43,7 +45,11 @@ Update them in the same commit as the code:
 * A rejected change is still HTTP 200 with `{'result': 'failed', 'validations': {...}}`. Success is `saved`
   for add and `deleted` for delete.
 * `_post` raises on HTTP errors. `post_json` does not, it returns a `failed` result.
-* The API client has a timeout of 5 seconds, which a service restart can exceed.
+* The API client has a default timeout of 5 seconds, which a service reload can exceed. Create clients with
+  `connect()` from `sync_common.py`.
+* Use `reconfigure` ("Apply" in the web interface) and not `restart` to activate changes. `restart` does not
+  write the service configuration through the API and returns no clear result.
+* The server has Python 3.11 (Debian 12). Do not use newer syntax.
 * `ldap_url` may be given without `ldap://`.
 * Never keep `--force` in a saved run configuration (e.g. PyCharm). It switches off the delete limit for every run.
 * Unbound uses `ldap_start`, Kea uses `ldap_dhcp_config_dn_list`. One can be right while the other is wrong.
@@ -64,3 +70,5 @@ There are no tests in the repository. At least:
 | 2026-12-26 | MAC `ff:ff:ff:ff:ff:ff` marks a static IP: DNS entry, but no Kea reservation. |
 | 2026-12-26 | Stop before mass deletions, `--force` to override. |
 | 2026-12-26 | Verify the result by reading it back, before the service restart. |
+| 2026-12-26 | Detect changes by polling `entryCSN` every minute instead of `syncprov`: no change to the LDAP server. |
+| 2026-12-26 | Reload a service with `reconfigure`, and only if something changed, to avoid DNS and DHCP interruptions. |
