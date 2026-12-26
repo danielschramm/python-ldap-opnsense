@@ -2,6 +2,7 @@ import ipaddress
 from pprint import pprint
 
 import macaddress
+from urllib.parse import quote
 from ldap3 import Server, Connection, SUBTREE
 
 
@@ -98,6 +99,12 @@ class LdapServerConnection:
                 pass
             hosts_list.append(host)
         return hosts_list
+
+    def get_uri(self, dn):
+        url = self.conf['ldap_url'].rstrip('/')
+        if '://' not in url:
+            url = 'ldap://' + url
+        return url + '/' + quote(dn, safe='=,')
 
     def get_dhcp_dn_list(self):
         return self.conf['ldap_dhcp_config_dn_list']

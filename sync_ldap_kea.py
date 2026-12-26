@@ -7,6 +7,9 @@ from opnsense_client_kea import OpnSenseClientKeaDhcpv4
 from opnsense_client_kea import OpnSenseClientKeaService
 from sync_common import apply_change, run_script, too_many_deletes
 
+# LDAP marker for hosts with a static ip: they get a DNS entry (unbound), but no DHCP reservation
+STATIC_IP_MAC = 'ff:ff:ff:ff:ff:ff'
+
 def get_subnet_uuid(kea, subnet_name):
     subnet_list = kea.search_subnet()
     for sn in subnet_list['rows']:
@@ -95,9 +98,30 @@ def get_ldap_reservations(ls, host_dns, subnet_uuid):
             reservation = to_host_reservation(ldap_host['attributes'], subnet_uuid)
             if reservation['hw_address'] == '':
                 print("skipped, no reservation possible without mac: " + describe(reservation))
+            elif reservation['hw_address'].lower() == STATIC_IP_MAC:
+                print("skipped, static ip: " + describe(reservation))
             else:
+                reservation['ldap_uri'] = ls.get_uri(ldap_host['dn'])
                 reservations.append(reservation)
     return reservations
+
+def add_reservation(kea, reservation):
+    # ldap_uri is only for our own messages, kea does not know it
+    data = {key: value for key, value in reservation.items() if key != 'ldap_uri'}
+    return kea.add_reservation({'reservation': data})
+
+def print_ldap_duplicates(validations, reservation, ldap_reservations):
+    """Show all LDAP entries of the subnet sharing a value which was rejected by kea"""
+    for key in validations: # e.g. reservation.hw_address
+        field = key.split('.')[-1]
+        if field not in ('hw_address', 'ip_address', 'hostname'):
+            continue
+        value = reservation[field].lower()
+        same = [lr for lr in ldap_reservations if lr[field].lower() == value]
+        if len(same) > 1:
+            print("  LDAP entries with " + field + " " + reservation[field] + ":")
+            for lr in same:
+                print("    " + lr['ldap_uri'])
 
 #ldap_host entry:
 #{'attributes': {'aRecord': ['172.20.10.241'], 'dhcpHWAddress': b'ethernet 30:46:9a:04:fe:c6', 'dhcpStatements': ['fixed-address 172.20.10.241'], 'cn': ['010_241_switch_CSS326-24G-2S'], 'associatedDomain': ['switch_CSS326-24G-2S.ptest.local'], 'dhcpHostDN': []},
@@ -154,7 +178,8 @@ def main(config_dict, dry_run=False, force=False) -> int:
     for kr in deletes:
         apply_change("delete", describe(kr), 'deleted', lambda: kea.del_reservation(kr['uuid']))
     for lr in adds:
-        apply_change("add", describe(lr), 'saved', lambda: kea.add_reservation({'reservation': lr}))
+        validations = apply_change("add", describe(lr), 'saved', lambda: add_reservation(kea, lr))
+        print_ldap_duplicates(validations, lr, ldap_subnets[lr['subnet']])
 
     # read back what is really configured now
     for subnet_uuid, ldap_reservations in ldap_subnets.items():

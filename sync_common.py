@@ -5,15 +5,21 @@ import json
 
 
 def apply_change(action, description, expected_result, api_call):
-    """Run one API call. A failure is reported, but does not stop the remaining changes."""
+    """Run one API call. A failure is reported, but does not stop the remaining changes.
+
+    Returns the validation errors of the API as {field: messages}, empty if there are none.
+    """
     print(action + ": " + description)
     try:
         response = api_call()
     except Exception as e:
         print("  FAILED: " + repr(e))
-        return
+        return {}
     if not isinstance(response, dict) or response.get('result') != expected_result:
         print("  FAILED: " + str(response))
+        if isinstance(response, dict):
+            return response.get('validations') or {}
+    return {}
 
 
 def too_many_deletes(name, delete_count, total_count):
@@ -23,7 +29,9 @@ def too_many_deletes(name, delete_count, total_count):
         return False
     print("ABORT: " + str(delete_count) + " of " + str(total_count) + " " + name +
           " would be deleted (limit " + str(limit) + "). Nothing was changed.")
-    print("Check the ldap settings in config.json, or use --force if this is intended.")
+    print("The LDAP search probably does not cover all hosts. Check ldap_start (unbound) or "
+          "ldap_dhcp_config_dn_list (kea) in config.json.")
+    print("--force DELETES all of these entries. Check the list with --dry-run first.")
     return True
 
 
